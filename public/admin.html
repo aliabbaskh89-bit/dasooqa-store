@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>DASOOQA | لوحة التحكم</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&display=swap">
+<link rel="stylesheet" href="admin.css">
+<link rel="stylesheet" href="store.css">
+</head>
+<body class="admin-page">
+<!-- شاشة الدخول -->
+  <section id="loginView" class="login" hidden>
+    <form id="loginForm" class="panel" data-r>
+      <h2>🔒 لوحة التحكم</h2>
+      <label>كلمة السر
+        <input type="password" name="password" required autofocus>
+      </label>
+      <div class="err" id="loginErr"></div>
+      <button class="btn" type="submit">دخول</button>
+    </form>
+  </section>
+<!-- الداشبورد -->
+  <section id="dashView" hidden>
+    <header class="top">
+      <div class="container">
+        <span class="logo"><img src="logo.svg" alt="DASOOQA">&nbsp;&nbsp;<span>لوحة التحكم</span></span>
+        <div class="row">
+          <a class="btn ghost light sm" href="index.html">عرض المتجر</a>
+          <button class="btn ghost light sm bell" type="button" id="bellBtn" title="صوت تنبيه من يجي طلب جديد">🔔 التنبيه شغّال</button>
+          <button class="btn ghost light sm" id="logoutBtn">خروج</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="adm-tabs" role="tablist">
+        <button class="adm-tab on" type="button" data-view="orders">الطلبات <i id="newBadge" hidden></i></button>
+        <button class="adm-tab" type="button" data-view="products">المنتجات</button>
+      </div>
+      <p class="demo-only adm-note" hidden>نسخة تجريبية: الطلبات اللي تشوفها هنا هي اللي انطلبت من هذا المتصفح. على السيرفر توصلك طلبات كل الزبائن.</p>
+
+      <section id="ordersView">
+        <div class="stats" id="ostats"></div>
+        <div class="panel">
+          <div class="list-head">
+            <h2>الطلبات</h2>
+            <div class="row">
+              <select id="ofilter" class="sel"><option value="">كل الطلبات</option><option value="open" selected>المفتوحة</option></select>
+              <button class="btn ghost sm" type="button" id="orefresh">تحديث</button>
+            </div>
+          </div>
+          <div class="ocards" id="ocards"></div>
+        </div>
+      </section>
+
+      <section id="productsView" hidden>
+      <div class="stats" id="stats"></div>
+
+      <div class="layout">
+        <form id="productForm" class="panel">
+          <h2 id="formTitle">➕ إضافة منتج</h2>
+          <input type="hidden" name="pid">
+          <label>اسم المنتج *
+            <input name="name" required maxlength="120" placeholder="مثلاً: ماوس باد طوبوغرافي XL">
+          </label>
+          <div class="two">
+            <label>السعر (د.ع) * <small style="font-weight:400;opacity:.7">— 0 = اسأل عن السعر</small>
+              <input name="price" type="number" min="0" step="250" required>
+            </label>
+            <label>الكمية بالمخزن *
+              <input name="quantity" type="number" min="0" step="1" required value="1">
+            </label>
+          </div>
+          <label>القسم
+            <input name="category" list="catList" maxlength="60" placeholder="ماوسات، كيبوردات، إضاءة...">
+            <datalist id="catList"></datalist>
+          </label>
+          <label>الوصف
+            <textarea name="description" rows="3" maxlength="1000"></textarea>
+          </label>
+          <label>صورة المنتج
+            <input name="image" type="file" accept="image/jpeg,image/png,image/webp,image/gif">
+          </label>
+          <img id="preview" class="preview" hidden alt="">
+          <div class="err" id="formErr"></div>
+          <div class="row">
+            <button class="btn" type="submit" id="saveBtn">حفظ المنتج</button>
+            <button class="btn ghost" type="button" id="cancelEdit" hidden>إلغاء التعديل</button>
+          </div>
+        </form>
+
+        <div class="panel">
+          <div class="list-head">
+            <h2>المنتجات</h2>
+            <input id="search" type="search" placeholder="بحث...">
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th></th><th>المنتج</th><th>السعر</th><th>المخزن</th><th>الحالة</th><th></th></tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      </section>
+    </main>
+  </section>
+<div id="modal" class="modal" hidden><div class="panel">
+    <p id="modalText"></p>
+    <div class="row"><button class="btn danger" id="modalYes">إي، احذف</button><button class="btn ghost" id="modalNo">لا</button></div>
+  </div></div>
+  <div id="toast" class="toast" hidden></div>
+<script src="data.js"></script>
+<script src="api.js"></script>
+<script>
+{
+const form = $('productForm');
+let pendingImage = null, view = 'orders', orders = [];
+
+// ===== الدخول =====
+$('loginForm').onsubmit = async e => {
+  e.preventDefault();
+  try { await API.adminLogin(e.target.password.value); e.target.reset(); $('loginErr').textContent = ''; route(true); }
+  catch (err) { $('loginErr').textContent = err.message; }
+};
+$('logoutBtn').onclick = async () => { await API.adminLogout().catch(() => {}); route(false); };
+const guard = err => { if (err.status === 401) route(false); else toast(err.message); };
+
+// ===== التبويبات =====
+document.querySelectorAll('.adm-tab').forEach(t => t.onclick = () => setView(t.dataset.view));
+function setView(v) {
+  view = v;
+  document.querySelectorAll('.adm-tab').forEach(t => t.classList.toggle('on', t.dataset.view === v));
+  $('ordersView').hidden = v !== 'orders'; $('productsView').hidden = v !== 'products';
+  v === 'orders' ? loadOrders() : loadProducts();
+}
+
+// ===== الطلبات =====
+const when = t => new Date(t).toLocaleString('ar-IQ', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+const OPEN = ['new', 'preparing', 'ready', 'shipped'];
+let seen = null, fresh = new Set();
+async function loadOrders(quiet) {
+  try {
+    const list = await API.adminOrders();
+    const added = seen ? list.filter(o => !seen.has(o.id)) : [];
+    seen = new Set(list.map(o => o.id));
+    orders = list;
+    added.forEach(o => fresh.add(o.id));
+    if (added.length) newOrderAlert(added);
+    if (!quiet || view === 'orders') renderOrders(); else renderBadge();
+  } catch (e) { guard(e); }
+}
+
+// ===== التنبيه: صوت + عنوان الصفحة + إشعار =====
+let ac = null, bellOn = localStorage.getItem('dq-bell') !== 'off', titleT = null;
+const baseTitle = document.title;
+function unlockAudio() {
+  try { ac ||= new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); } catch {}
+}
+document.addEventListener('pointerdown', unlockAudio, { capture: true });
+document.addEventListener('keydown', unlockAudio, { capture: true });
+function chime() {
+  if (!bellOn) return; unlockAudio(); if (!ac) return;
+  const t0 = ac.currentTime;
+  [[880, 0], [1175, .16], [1568, .32], [880, .9], [1175, 1.06], [1568, 1.22]].forEach(([f, d]) => {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = 'sine'; o.frequency.value = f; o.connect(g); g.connect(ac.destination);
+    g.gain.setValueAtTime(0.0001, t0 + d); g.gain.exponentialRampToValueAtTime(0.35, t0 + d + .02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + d + .35);
+    o.start(t0 + d); o.stop(t0 + d + .4);
+  });
+  navigator.vibrate?.([200, 100, 200]);
+}
+function newOrderAlert(added) {
+  setTimeout(() => added.forEach(o => fresh.delete(o.id)), 60000);
+  chime();
+  const n = added.length, first = added[0];
+  toast(n > 1 ? `🛒 وصلت ${n} طلبات جديدة` : `🛒 طلب جديد #${first.no} من ${first.name}`);
+  clearInterval(titleT); let on = false;
+  titleT = setInterval(() => { document.title = (on = !on) ? `🛒 (${n}) طلب جديد!` : baseTitle; }, 1000);
+  if (bellOn && 'Notification' in window && Notification.permission === 'granted') {
+    try { new Notification('DASOOQA: طلب جديد', { body: n > 1 ? `وصلت ${n} طلبات جديدة` : `طلب #${first.no} من ${first.name}`, icon: 'favicon.svg' }); } catch {}
+  }
+}
+const stopTitle = () => { clearInterval(titleT); document.title = baseTitle; };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && view === 'orders') stopTitle(); });
+document.addEventListener('pointerdown', () => { if (view === 'orders') stopTitle(); });
+function paintBell() { $('bellBtn').textContent = bellOn ? '🔔 التنبيه شغّال' : '🔕 التنبيه طافي'; $('bellBtn').classList.toggle('off', !bellOn); }
+$('bellBtn').onclick = () => {
+  bellOn = !bellOn; localStorage.setItem('dq-bell', bellOn ? 'on' : 'off'); paintBell();
+  if (bellOn) {
+    unlockAudio(); chime(); toast('هيج يطلع صوت التنبيه من يجي طلب جديد');
+    if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
+  }
+};
+paintBell();
+function renderBadge() {
+  const n = orders.filter(o => o.status === 'new').length;
+  $('newBadge').textContent = n; $('newBadge').hidden = !n;
+}
+function renderOrders() {
+  const c = s => orders.filter(o => o.status === s).length;
+  renderBadge();
+  $('ostats').innerHTML = `
+    <div class="stat"><div class="n">${c('new')}</div><div class="l">طلبات جديدة</div></div>
+    <div class="stat warn"><div class="n">${c('preparing') + c('ready')}</div><div class="l">دا تتجهز / جاهزة</div></div>
+    <div class="stat"><div class="n">${c('shipped')}</div><div class="l">ويا المندوب</div></div>
+    <div class="stat"><div class="n">${c('delivered')}</div><div class="l">توصّلت</div></div>`;
+  const f = $('ofilter').value;
+  if ($('ofilter').options.length === 2) $('ofilter').insertAdjacentHTML('beforeend', Object.entries(ORDER_STATUS).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join(''));
+  const list = orders.filter(o => !f || (f === 'open' ? OPEN.includes(o.status) : o.status === f));
+  $('ocards').innerHTML = list.length ? list.map(o => {
+    const phone = o.phone, local = phone.startsWith('964') ? '0' + phone.slice(3) : '+' + phone;
+    const msg = `هلا ${o.name}، ${ORDER_STATUS[o.status].msg(o.no)}`;
+    return `<article class="ocard st-b-${o.status}${fresh.has(o.id) ? ' fresh' : ''}">
+      <div class="o-top"><b>طلب #${o.no}</b><span class="st st-${o.status}">${ORDER_STATUS[o.status].label}</span></div>
+      <div class="o-cust"><b>${esc(o.name)}</b> · <a href="tel:+${esc(phone)}" dir="ltr">${esc(local)}</a></div>
+      <div class="o-addr">${esc(o.city)} — ${esc(o.address)}</div>
+      ${o.note ? `<div class="o-note">📝 ${esc(o.note)}</div>` : ''}
+      <ul class="o-lines">${o.items.map(l => `<li><span>${esc(l.name)} ×${l.qty}</span><span>${l.price > 0 ? fmt(l.price * l.qty) : 'اسأل'}</span></li>`).join('')}</ul>
+      <div class="o-meta"><span>${when(o.createdAt)}</span><b>${o.total ? fmt(o.total) : 'السعر يتأكد'}${o.total && o.hasAsk ? ' + منتجات بدون سعر' : ''}</b></div>
+      <div class="o-actions">
+        <label class="o-sel">الحالة
+          <select data-status="${o.id}">${Object.entries(ORDER_STATUS).map(([k, v]) => `<option value="${k}" ${k === o.status ? 'selected' : ''}>${v.label}</option>`).join('')}</select>
+        </label>
+        <a class="btn sm ghost wa" href="https://wa.me/${esc(phone)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">بلّغه بالواتساب</a>
+      </div>
+    </article>`;
+  }).join('') : `<div class="none">${orders.length ? 'ماكو طلبات بهاي الحالة' : 'ماكو طلبات بعد. من يطلب زبون من المتجر يطلع طلبه هنا.'}</div>`;
+}
+$('ofilter').onchange = renderOrders;
+$('orefresh').onclick = () => loadOrders();
+$('ocards').addEventListener('change', async e => {
+  const s = e.target.closest('select[data-status]'); if (!s) return;
+  s.disabled = true;
+  try {
+    await API.setOrderStatus(s.dataset.status, s.value);
+    toast('تغيّرت الحالة، وانبعثت رسالة لحساب الزبون ✅');
+    await loadOrders();
+  } catch (err) { guard(err); s.disabled = false; }
+});
+
+// ===== المنتجات =====
+async function loadProducts() {
+  try { products = await API.adminProducts(); renderDash(); } catch (e) { guard(e); }
+}
+function renderDash() {
+  const list0 = sorted();
+  const out = list0.filter(p => p.stock === 'out').length, low = list0.filter(p => p.stock === 'low').length;
+  const value = list0.reduce((s, p) => s + p.price * p.quantity, 0);
+  $('stats').innerHTML = `
+    <div class="stat"><div class="n">${list0.length}</div><div class="l">عدد المنتجات</div></div>
+    <div class="stat warn"><div class="n">${low}</div><div class="l">كمية محدودة</div></div>
+    <div class="stat bad"><div class="n">${out}</div><div class="l">نافد من المخزن</div></div>
+    <div class="stat"><div class="n">${fmt(value)}</div><div class="l">قيمة البضاعة بالمخزن</div></div>`;
+  $('catList').innerHTML = [...new Set(products.map(p => p.category).filter(Boolean))].map(c => `<option value="${esc(c)}">`).join('');
+  const q = $('search').value.trim().toLowerCase();
+  const list = list0.filter(p => !q || (p.name + ' ' + p.category).toLowerCase().includes(q));
+  const editingId = form.pid.value;
+  $('rows').innerHTML = list.length ? list.map(p => `
+    <tr class="${p.id === editingId ? 'editing' : ''}">
+      <td>${p.image ? `<img class="thumb" src="${esc(p.image)}" alt="">` : '<div class="thumb">📦</div>'}</td>
+      <td><div class="pname">${esc(p.name)}</div><div class="pcat">${esc(p.category)}</div></td>
+      <td class="nw">${priceText(p)}</td>
+      <td><div class="qty"><button data-act="dec" data-id="${p.id}" aria-label="نقص واحد">−</button><span>${p.quantity}</span><button data-act="inc" data-id="${p.id}" aria-label="زيد واحد">+</button></div></td>
+      <td><span class="badge ${p.stock}">${STOCK_LABEL[p.stock]}</span></td>
+      <td class="actions"><button class="btn ghost sm" data-act="edit" data-id="${p.id}">تعديل</button> <button class="btn danger sm" data-act="del" data-id="${p.id}">حذف</button></td>
+    </tr>`).join('') : `<tr><td colspan="6" class="none">${products.length ? 'ماكو نتائج' : 'ماكو منتجات بعد، ضيف أول منتج من النموذج'}</td></tr>`;
+}
+$('search').oninput = renderDash;
+
+$('rows').onclick = async e => {
+  const b = e.target.closest('button[data-act]'); if (!b) return;
+  const p = products.find(x => x.id === b.dataset.id); if (!p) return;
+  const act = b.dataset.act;
+  try {
+    if (act === 'inc' || act === 'dec') { await API.setQty(p.id, Math.max(0, p.quantity + (act === 'inc' ? 1 : -1))); await loadProducts(); }
+    else if (act === 'edit') startEdit(p);
+    else if (act === 'del' && await ask(`متأكد تريد تحذف "${p.name}"؟`)) {
+      await API.deleteProduct(p.id);
+      if (form.pid.value === p.id) resetForm();
+      toast('انحذف المنتج'); await loadProducts();
+    }
+  } catch (err) { guard(err); }
+};
+
+function startEdit(p) {
+  form.pid.value = p.id; form.name.value = p.name; form.price.value = p.price; form.quantity.value = p.quantity;
+  form.category.value = p.category; form.description.value = p.description; form.image.value = ''; pendingImage = null;
+  $('preview').src = p.image || ''; $('preview').hidden = !p.image;
+  $('formTitle').textContent = '✏️ تعديل منتج'; $('saveBtn').textContent = 'حفظ التعديلات';
+  $('cancelEdit').hidden = false; $('formErr').textContent = '';
+  renderDash(); form.scrollIntoView({ behavior: 'smooth' });
+}
+function resetForm() {
+  form.reset(); form.pid.value = ''; pendingImage = null; $('preview').hidden = true;
+  $('formTitle').textContent = '➕ إضافة منتج'; $('saveBtn').textContent = 'حفظ المنتج';
+  $('cancelEdit').hidden = true; $('formErr').textContent = '';
+}
+$('cancelEdit').onclick = () => { resetForm(); renderDash(); };
+
+// نصغّر الصورة قبل الحفظ
+form.image.onchange = () => {
+  const f = form.image.files[0]; if (!f) return;
+  const img = new Image();
+  img.onload = () => {
+    const s = Math.min(1, 900 / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = img.width * s; c.height = img.height * s;
+    const cx = c.getContext('2d'); cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height); cx.drawImage(img, 0, 0, c.width, c.height);
+    const dataUrl = c.toDataURL('image/jpeg', 0.85);
+    c.toBlob(blob => { pendingImage = { dataUrl, blob }; }, 'image/jpeg', 0.85);
+    $('preview').src = dataUrl; $('preview').hidden = false; URL.revokeObjectURL(img.src);
+  };
+  img.onerror = () => { $('formErr').textContent = 'ما كدرنا نقرأ الصورة'; };
+  img.src = URL.createObjectURL(f);
+};
+
+form.onsubmit = async e => {
+  e.preventDefault();
+  const name = form.name.value.trim(), price = Number(form.price.value), quantity = Math.max(0, Math.floor(Number(form.quantity.value) || 0));
+  if (!name) { $('formErr').textContent = 'اكتب اسم المنتج'; return; }
+  if (!Number.isFinite(price) || price < 0) { $('formErr').textContent = 'السعر غلط'; return; }
+  const fields = { name, price, quantity, category: form.category.value.trim(), description: form.description.value.trim() };
+  const id = form.pid.value;
+  $('saveBtn').disabled = true;
+  try {
+    await API.saveProduct(id, fields, pendingImage);
+    toast(id ? 'انحفظت التعديلات' : 'انضاف المنتج ✅'); resetForm(); await loadProducts();
+  } catch (err) { if (err.status === 401) guard(err); else $('formErr').textContent = err.message; }
+  finally { $('saveBtn').disabled = false; }
+};
+
+// ===== التنقل =====
+function route(authed) {
+  $('loginView').hidden = authed;
+  $('dashView').hidden = !authed;
+  if (authed) setView(view);
+}
+API.ready.then(async () => {
+  document.querySelectorAll('.demo-only').forEach(el => el.hidden = API.mode !== 'demo');
+  route(await API.adminCheck());
+  // نفحص الطلبات الجديدة كل 20 ثانية، حتى لو كنت بتبويب المنتجات أو بصفحة ثانية
+  setInterval(() => { if (!$('dashView').hidden) loadOrders(true); }, 20000);
+});
+}
+</script>
+</body>
+</html>

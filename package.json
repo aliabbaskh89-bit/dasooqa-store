@@ -1,0 +1,17 @@
+{
+  "name": "dasooqa-store",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DASOOQA gaming store: storefront, customer accounts, orders and admin panel",
+  "main": "server.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "express": "^4.21.2",
+    "multer": "^2.0.2",
+    "nodemailer": "^6.10.1"
+  }
+}
