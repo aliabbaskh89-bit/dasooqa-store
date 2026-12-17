@@ -87,11 +87,13 @@ const addNote = (userId, o, status) => q('INSERT INTO notes(id,userId,orderId,te
 
 // محاولات الدخول: 10 محاولات غلط كل 15 دقيقة لكل IP
 const tries = new Map();
-function limit(req, key) {
+function limit(req, key, max = 10, mins = 15) {
   const k = key + ':' + req.ip, now = Date.now(), t = tries.get(k);
-  if (t && t.until > now && t.n >= 10) fail('محاولات هواية، انتظر شوية وجرّب', 429);
-  return { bad() { const x = tries.get(k); tries.set(k, x && x.until > now ? { n: x.n + 1, until: x.until } : { n: 1, until: now + 15 * 60000 }); }, ok() { tries.delete(k); } };
+  if (t && t.until > now && t.n >= max) fail('محاولات هواية، انتظر شوية وجرّب', 429);
+  return { bad() { const x = tries.get(k); tries.set(k, x && x.until > now ? { n: x.n + 1, until: x.until } : { n: 1, until: now + mins * 60000 }); }, ok() { tries.delete(k); } };
 }
+// مقارنة وهمية حتى وقت الرد ما يكشف إذا الحساب موجود
+const DUMMY_HASH = bcrypt.hashSync('dasooqa-dummy', 10);
 setInterval(() => { const now = Date.now(); for (const [k, v] of tries) if (v.until < now) tries.delete(k); q('DELETE FROM sessions WHERE exp < ?').run(now); }, 3600000).unref();
 
 // ---------- الإيميل (لكود نسيت الباسوورد) ----------
@@ -105,12 +107,17 @@ if (process.env.SMTP_HOST) {
 
 // ---------- الجلسات (كوكي) ----------
 const DAY = 86400000;
-function cookies(req) { return Object.fromEntries(String(req.headers.cookie || '').split(';').map(c => c.trim().split('=').map(decodeURIComponent)).filter(c => c[0])); }
+const dec = s => { try { return decodeURIComponent(s); } catch { return ''; } };
+function cookies(req) {
+  const out = {};
+  for (const c of String(req.headers.cookie || '').split(';')) { const i = c.indexOf('='); if (i > 0) out[c.slice(0, i).trim()] = dec(c.slice(i + 1).trim()); }
+  return out;
+}
 function startSession(res, kind, userId) {
   const secure = res.req.secure; // كوكي آمن من يكون الموقع على https
   const token = crypto.randomBytes(32).toString('hex'), days = kind === 'admin' ? 1 : 60;
   q('INSERT INTO sessions(token,kind,userId,exp) VALUES(?,?,?,?)').run(sha(token), kind, userId || null, Date.now() + days * DAY);
-  res.cookie(kind === 'admin' ? 'dq_admin' : 'dq_sid', token, { httpOnly: true, sameSite: 'lax', secure, maxAge: days * DAY, path: '/' });
+  res.cookie(kind === 'admin' ? 'dq_admin' : 'dq_sid', token, { httpOnly: true, sameSite: kind === 'admin' ? 'strict' : 'lax', secure, maxAge: days * DAY, path: '/' });
 }
 function endSession(req, res, kind) {
   const name = kind === 'admin' ? 'dq_admin' : 'dq_sid', t = cookies(req)[name];
@@ -127,11 +134,21 @@ const needUser = req => sessionUser(req) || fail('لازم تسجّل دخول',
 const needAdmin = req => isAdmin(req) || fail('لازم تدخل للوحة التحكم', 401);
 
 // ---------- التطبيق ----------
+// يسمح بس بملفات المتجر نفسه وخطوط Google، ويمنع أي سكربت أو فورم من موقع ثاني
+const CSP = ["default-src 'self'", "script-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data: blob:", "connect-src 'self'", "object-src 'none'",
+  "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'"].join('; ');
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1); // ورا nginx
 app.use((req, res, next) => {
-  res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'SAMEORIGIN' });
+  res.set({
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'strict-origin-when-cross-origin', 'X-Frame-Options': 'DENY',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+    'Content-Security-Policy': CSP,
+  });
+  if (req.secure) res.set('Strict-Transport-Security', 'max-age=31536000');
   next();
 });
 app.use(express.json({ limit: '100kb' }));
@@ -139,7 +156,8 @@ app.use(express.json({ limit: '100kb' }));
 app.use('/api', (req, res, next) => {
   if (req.method === 'GET') return next();
   const o = req.headers.origin;
-  if (o && new URL(o).host !== req.headers.host) return res.status(403).json({ error: 'طلب مرفوض' });
+  let host = null; try { host = o && new URL(o).host; } catch {}
+  if (o && host !== req.headers.host) return res.status(403).json({ error: 'طلب مرفوض' });
   next();
 });
 const h = fn => async (req, res) => {
@@ -162,6 +180,7 @@ app.get('/api/me', h(req => {
   return { user: userView(u), unread: u ? q('SELECT COUNT(*) n FROM notes WHERE userId=? AND read=0').get(u.id).n : 0 };
 }));
 app.post('/api/auth/register', h(async (req, res) => {
+  const lim = limit(req, 'register', 5, 60);
   const name = str(req.body.name, 60), login = normLogin(req.body.login), password = String(req.body.password || '');
   const email = str(req.body.email, 120).toLowerCase();
   if (email && !isEmail(email)) fail('إيميل الاسترجاع مو صحيح');
@@ -171,13 +190,14 @@ app.post('/api/auth/register', h(async (req, res) => {
   if (q('SELECT 1 FROM users WHERE login=?').get(login)) fail('هذا الحساب موجود، سجّل دخول بداله');
   const u = { id: rid(), name, login, email: login.includes('@') ? '' : email, hash: await bcrypt.hash(password, 10), createdAt: Date.now() };
   q('INSERT INTO users(id,name,login,email,hash,createdAt) VALUES(?,?,?,?,?,?)').run(u.id, u.name, u.login, u.email, u.hash, u.createdAt);
-  startSession(res, 'user', u.id);
+  lim.bad(); startSession(res, 'user', u.id);
   return { user: userView(u) };
 }));
 app.post('/api/auth/login', h(async (req, res) => {
   const lim = limit(req, 'login');
   const u = q('SELECT * FROM users WHERE login=?').get(normLogin(req.body.login) || '');
-  if (!u || !(await bcrypt.compare(String(req.body.password || ''), u.hash))) { lim.bad(); fail('الإيميل/الرقم أو الباسوورد غلط'); }
+  const okPw = await bcrypt.compare(String(req.body.password || ''), u ? u.hash : DUMMY_HASH);
+  if (!u || !okPw) { lim.bad(); fail('الإيميل/الرقم أو الباسوورد غلط'); }
   lim.ok(); startSession(res, 'user', u.id);
   return { user: userView(u) };
 }));
@@ -200,6 +220,7 @@ app.post('/api/auth/forgot', h(async req => {
   return { ok: true, sentTo: maskEmail(to) };
 }));
 app.post('/api/auth/reset', h(async (req, res) => {
+  limit(req, 'reset', 20, 15).bad();
   const u = q('SELECT * FROM users WHERE login=?').get(normLogin(req.body.login) || '');
   const r = u && u.reset ? JSON.parse(u.reset) : null;
   if (!r || r.exp < Date.now()) fail('الكود انتهى أو مو موجود، اطلب كود جديد');
@@ -213,17 +234,21 @@ app.post('/api/auth/reset', h(async (req, res) => {
   return { user: userView(u) };
 }));
 app.post('/api/account/password', h(async req => {
-  const u = needUser(req);
-  if (!(await bcrypt.compare(String(req.body.current || ''), u.hash))) fail('الباسوورد الحالي غلط');
+  const u = needUser(req), lim = limit(req, 'pw');
+  if (!(await bcrypt.compare(String(req.body.current || ''), u.hash))) { lim.bad(); fail('الباسوورد الحالي غلط'); }
   const pw = String(req.body.password || '');
   if (pw.length < 6 || pw.length > 200) fail('الباسوورد الجديد لازم يكون 6 حروف أو أكثر');
   q('UPDATE users SET hash=?, reset=NULL WHERE id=?').run(await bcrypt.hash(pw, 10), u.id);
+  // يطلع من كل الأجهزة الثانية
+  const t = sha(cookies(req).dq_sid || '');
+  q("DELETE FROM sessions WHERE kind='user' AND userId=? AND token<>?").run(u.id, t);
 }));
 app.post('/api/account/email', h(async req => {
   const u = needUser(req), email = str(req.body.email, 120).toLowerCase();
   if (u.login.includes('@')) fail('حسابك مسجّل بالإيميل أصلاً');
   if (email && !isEmail(email)) fail('اكتب إيميل صحيح');
-  if (!(await bcrypt.compare(String(req.body.password || ''), u.hash))) fail('الباسوورد غلط');
+  const lim = limit(req, 'pw');
+  if (!(await bcrypt.compare(String(req.body.password || ''), u.hash))) { lim.bad(); fail('الباسوورد غلط'); }
   q('UPDATE users SET email=? WHERE id=?').run(email, u.id);
   return { user: userView({ ...u, email }) };
 }));
@@ -240,6 +265,9 @@ app.put('/api/cart', h(req => {
 // ----- الطلبات -----
 app.post('/api/orders', h(req => {
   const u = needUser(req), b = req.body;
+  const open = q("SELECT COUNT(*) n FROM orders WHERE userId=? AND json_extract(data,'$.status') IN ('new','preparing','ready')").get(u.id).n;
+  if (open >= 3) fail('عندك 3 طلبات بعدها مفتوحة. انتظر نجهزها، أو راسلنا بالواتساب');
+  const lim = limit(req, 'order', 10, 60);
   const phone = normPhone(b.phone), name = str(b.name, 60), city = str(b.city, 40), address = str(b.address, 300), note = str(b.note, 300);
   if (!name) fail('اكتب الاسم');
   if (!phone) fail('اكتب رقم موبايل صحيح');
@@ -264,6 +292,7 @@ app.post('/api/orders', h(req => {
     q('INSERT INTO orders(id,no,userId,data,createdAt) VALUES(?,?,?,?,?)').run(id, no, userId, JSON.stringify(data), createdAt);
     q("UPDATE users SET cart='[]' WHERE id=?").run(u.id);
     addNote(u.id, o, 'new');
+    lim.bad();
     return o;
   });
 }));
@@ -287,7 +316,7 @@ const upload = multer({
     destination: UP_DIR,
     filename: (req, f, cb) => cb(null, rid() + ({ 'image/png': '.png', 'image/webp': '.webp' }[f.mimetype] || '.jpg')),
   }),
-  limits: { fileSize: 6 * 1024 * 1024, files: 1 },
+  limits: { fileSize: 6 * 1024 * 1024, files: 1, fields: 20, fieldSize: 10000 },
   fileFilter: (req, f, cb) => cb(null, ['image/jpeg', 'image/png', 'image/webp'].includes(f.mimetype)),
 });
 const adminUpload = (req, res, next) => {

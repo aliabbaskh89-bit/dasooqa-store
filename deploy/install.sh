@@ -44,7 +44,7 @@ if [ ! -f .env ]; then
   sed -i "s|^ADMIN_PASSWORD=.*|ADMIN_PASSWORD=$PW|" .env
   sed -i "s|^PORT=.*|PORT=$PORT|" .env
 fi
-mkdir -p data && chown -R dasooqa:dasooqa "$APP" && chmod 600 .env
+mkdir -p data && chown -R root:root "$APP" && chown -R dasooqa:dasooqa data && chown root:dasooqa .env && chmod 640 .env
 
 echo "== 3) تشغيل المتجر كخدمة =="
 cat > /etc/systemd/system/dasooqa.service <<UNIT
